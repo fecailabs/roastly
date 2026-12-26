@@ -164,7 +164,7 @@ func parseKDCRep(root asn1.Element, kind Kind, wantMsg int) (*Reply, error) {
 		}
 	}
 	if rep.Cipher == nil {
-		return nil, fmt.Errorf("parse: %s reply has no enc-part", kindName(kind))
+		return nil, fmt.Errorf("parse: %s reply has no enc-part", kindLabel(kind))
 	}
 	return rep, nil
 }
@@ -186,6 +186,17 @@ func ticketSName(el asn1.Element, rep *Reply) error {
 	return err
 }
 
+func octetContent(el asn1.Element) ([]byte, error) {
+	body, err := el.Inner()
+	if err != nil {
+		return nil, err
+	}
+	if body.Tag != asn1.TagOctetString {
+		return nil, fmt.Errorf("parse: expected octet string, got tag %#x", body.Tag)
+	}
+	return body.Content, nil
+}
+
 func encPart(el asn1.Element) (int, int, []byte, error) {
 	seq, err := el.Inner()
 	if err != nil {
@@ -195,8 +206,7 @@ func encPart(el asn1.Element) (int, int, []byte, error) {
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	etype := -1
-	kvno := -1
+	etype, kvno := -1, -1
 	var cipher []byte
 	for _, k := range kids {
 		if k.Class != asn1.ClassContext {
@@ -216,14 +226,9 @@ func encPart(el asn1.Element) (int, int, []byte, error) {
 			}
 			kvno = int(v)
 		case 2:
-			body, err := k.Inner()
-			if err != nil {
+			if cipher, err = octetContent(k); err != nil {
 				return 0, 0, nil, err
 			}
-			if body.Tag != asn1.TagOctetString {
-				return 0, 0, nil, fmt.Errorf("parse: cipher is not an octet string")
-			}
-			cipher = body.Content
 		}
 	}
 	if etype < 0 || cipher == nil {
@@ -277,34 +282,27 @@ func parseError(root asn1.Element) (*Reply, error) {
 	return rep, nil
 }
 
-func kindName(kind Kind) string {
-	switch kind {
-	case KindASRep:
-		return "AS-REP"
-	case KindTGSRep:
+func kindLabel(kind Kind) string {
+	if kind == KindTGSRep {
 		return "TGS-REP"
 	}
-	return "KRB-ERROR"
+	return "AS-REP"
+}
+
+var codeLabels = map[int]string{
+	ErrCodeNone:              "NONE",
+	ErrCodeCPrincipalUnknown: "PRINCIPAL_UNKNOWN",
+	ErrCodeSPrincipalUnknown: "S_PRINCIPAL_UNKNOWN",
+	ErrCodeEtypeNoSupp:       "ETYPE_NOSUPP",
+	ErrCodeClientRevoked:     "CLIENT_REVOKED",
+	ErrCodePreauthFailed:     "PREAUTH_FAILED",
+	ErrCodePreauthRequired:   "PREAUTH_REQUIRED",
+	ErrCodePreauthRejected:   "PREAUTH_REJECTED",
 }
 
 func ErrorCodeLabel(code int) string {
-	switch code {
-	case ErrCodeNone:
-		return "NONE"
-	case ErrCodeCPrincipalUnknown:
-		return "PRINCIPAL_UNKNOWN"
-	case ErrCodeSPrincipalUnknown:
-		return "S_PRINCIPAL_UNKNOWN"
-	case ErrCodeEtypeNoSupp:
-		return "ETYPE_NOSUPP"
-	case ErrCodeClientRevoked:
-		return "CLIENT_REVOKED"
-	case ErrCodePreauthFailed:
-		return "PREAUTH_FAILED"
-	case ErrCodePreauthRequired:
-		return "PREAUTH_REQUIRED"
-	case ErrCodePreauthRejected:
-		return "PREAUTH_REJECTED"
+	if label, ok := codeLabels[code]; ok {
+		return label
 	}
 	return fmt.Sprintf("KDC_ERR_%d", code)
 }
@@ -340,14 +338,9 @@ func SessionKeyFromPlain(plain []byte) (int, []byte, error) {
 			}
 			etype = int(v)
 		case 1:
-			body, err := k.Inner()
-			if err != nil {
+			if key, err = octetContent(k); err != nil {
 				return 0, nil, err
 			}
-			if body.Tag != asn1.TagOctetString {
-				return 0, nil, fmt.Errorf("parse: key value is not an octet string")
-			}
-			key = body.Content
 		}
 	}
 	if etype < 0 || key == nil {

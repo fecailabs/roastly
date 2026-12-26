@@ -117,8 +117,10 @@ Requests go to port 88 (or the port given in `--dc`). Small messages travel over
 | `internal/request` | AS-REQ and TGS-REQ builders, PA-ENC-TIMESTAMP, AP-REQ authenticator. |
 | `internal/parse` | KRB-ERROR, AS-REP and TGS-REP decoding plus error-code labels. |
 | `internal/roast` | Hashcat formatting for AS-REP and TGS-REP material. |
+| `internal/pool` | Concurrent scan worker pool with safe-stop and error-stop semantics. |
+| `internal/audit` | userenum, asrep and kerberoast scan logic against a domain controller. |
 | `internal/output` | Text and JSON result writers, file targets, colour handling. |
-| `internal/cli` | Flags, validation, worker pool, mode orchestration. |
+| `internal/cli` | Flags, validation and mode wiring. |
 | `internal/banner` | Startup banner and version. |
 | `internal/fakekdc` | In-process Kerberos test double used by the test suite. |
 

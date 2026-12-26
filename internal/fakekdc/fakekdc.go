@@ -1,12 +1,13 @@
 package fakekdc
 
 import (
+	"bytes"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/fecailabs/roastly/internal/asn1"
-	"github.com/fecailabs/roastly/internal/crypto"
 	"github.com/fecailabs/roastly/internal/kdc"
 	"github.com/fecailabs/roastly/internal/parse"
 	"github.com/fecailabs/roastly/internal/request"
@@ -103,7 +104,7 @@ func (s *Server) serveUDP() {
 		if err != nil {
 			return
 		}
-		reply := s.handle(copyBytes(buf[:n]))
+		reply := s.handle(bytes.Clone(buf[:n]))
 		if reply == nil {
 			continue
 		}
@@ -153,25 +154,30 @@ func (s *Server) handle(msg []byte) []byte {
 		user = firstPrincipalPart(cnameEl)
 	}
 	if msgType == request.MsgTypeASReq {
-		s.mu.Lock()
-		kind, known := s.users[user]
-		s.mu.Unlock()
-		if !known {
-			return s.errorReply(parse.ErrCodeCPrincipalUnknown)
-		}
-		if kind == KindDisabled {
-			return s.errorReply(parse.ErrCodeClientRevoked)
-		}
-		return s.handleAS(user, kind, paEl)
+		return s.handleAS(user, paEl)
 	}
 	return s.handleTGS(user, paEl, body)
 }
 
-func (s *Server) handleAS(user, kind string, paEl asn1.Element) []byte {
-	paType, paValue, hasPA := s.paOf(paEl)
+func (s *Server) userKind(user string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kind, ok := s.users[user]
+	return kind, ok
+}
+
+func (s *Server) handleAS(user string, paEl asn1.Element) []byte {
+	kind, known := s.userKind(user)
+	if !known {
+		return s.errorReply(parse.ErrCodeCPrincipalUnknown)
+	}
+	if kind == KindDisabled {
+		return s.errorReply(parse.ErrCodeClientRevoked)
+	}
+	paType, paValue, hasPA := paOf(paEl)
 	if !hasPA {
 		if kind == KindNoPre {
-			return s.asRepApp(user, 23, asrepCipher)
+			return s.asRepApp(user, asrepCipher)
 		}
 		return s.errorReply(parse.ErrCodePreauthRequired)
 	}
@@ -179,19 +185,19 @@ func (s *Server) handleAS(user, kind string, paEl asn1.Element) []byte {
 		return s.errorReply(parse.ErrCodePreauthFailed)
 	}
 	if kind == KindNoPre {
-		return s.asRepApp(user, 23, asrepCipher)
+		return s.asRepApp(user, asrepCipher)
 	}
 	s.mu.Lock()
 	password, ok := s.passwords[user]
 	s.mu.Unlock()
-	if !ok || !s.checkTimestamp(paValue, password) {
+	if !ok || !timestampValid(paValue, password) {
 		return s.errorReply(parse.ErrCodePreauthFailed)
 	}
 	return s.asRepTGT(user, password)
 }
 
 func (s *Server) handleTGS(user string, paEl, body asn1.Element) []byte {
-	cname, ok := s.authenticatedUser(paEl)
+	cname, ok := authenticatedUser(paEl)
 	if !ok {
 		return s.errorReply(parse.ErrCodePreauthFailed)
 	}
@@ -203,13 +209,10 @@ func (s *Server) handleTGS(user string, paEl, body asn1.Element) []byte {
 		return s.errorReply(parse.ErrCodeSPrincipalUnknown)
 	}
 	parts := principalParts(snameEl)
-	spn := ""
-	for i, p := range parts {
-		if i > 0 {
-			spn += "/"
-		}
-		spn += p
+	if parts == nil {
+		return s.errorReply(parse.ErrCodeSPrincipalUnknown)
 	}
+	spn := strings.Join(parts, "/")
 	s.mu.Lock()
 	known := s.spns[spn]
 	s.mu.Unlock()
@@ -217,175 +220,6 @@ func (s *Server) handleTGS(user string, paEl, body asn1.Element) []byte {
 		return s.errorReply(parse.ErrCodeSPrincipalUnknown)
 	}
 	return s.tgsRep(user, parts)
-}
-
-func (s *Server) paOf(paEl asn1.Element) (int, []byte, bool) {
-	if paEl.Tag != 3 {
-		return 0, nil, false
-	}
-	seq, err := paEl.Inner()
-	if err != nil {
-		return 0, nil, false
-	}
-	kids, err := seq.Children()
-	if err != nil || len(kids) == 0 {
-		return 0, nil, false
-	}
-	entryKids, err := kids[0].Children()
-	if err != nil || len(entryKids) < 2 {
-		return 0, nil, false
-	}
-	paType, err := entryKids[0].Int()
-	if err != nil {
-		return 0, nil, false
-	}
-	os, err := entryKids[1].Inner()
-	if err != nil || os.Tag != asn1.TagOctetString {
-		return 0, nil, false
-	}
-	return int(paType), os.Content, true
-}
-
-func (s *Server) checkTimestamp(encData []byte, password string) bool {
-	root, _, err := asn1.Parse(encData)
-	if err != nil {
-		return false
-	}
-	cipherEl, ok := root.Find(2)
-	if !ok {
-		return false
-	}
-	os, err := cipherEl.Inner()
-	if err != nil || os.Tag != asn1.TagOctetString {
-		return false
-	}
-	key := crypto.NTHash(password)
-	_, err = crypto.RC4HMACDecrypt(crypto.UsagePreauthTimestamp, key, os.Content)
-	return err == nil
-}
-
-func (s *Server) authenticatedUser(paEl asn1.Element) (string, bool) {
-	paType, paValue, hasPA := s.paOf(paEl)
-	if !hasPA || paType != request.PATypeTGSReq {
-		return "", false
-	}
-	ap, _, err := asn1.Parse(paValue)
-	if err != nil {
-		return "", false
-	}
-	seq, err := ap.Inner()
-	if err != nil {
-		return "", false
-	}
-	kids, err := seq.Children()
-	if err != nil {
-		return "", false
-	}
-	var authEl asn1.Element
-	found := false
-	for _, k := range kids {
-		if k.Class == asn1.ClassContext && k.Tag == 4 {
-			authEl = k
-			found = true
-		}
-	}
-	if !found {
-		return "", false
-	}
-	enc, err := authEl.Inner()
-	if err != nil {
-		return "", false
-	}
-	encRoot, _, err := asn1.Parse(enc.Content)
-	if err != nil {
-		return "", false
-	}
-	cipherEl, ok := encRoot.Find(2)
-	if !ok {
-		return "", false
-	}
-	os, err := cipherEl.Inner()
-	if err != nil || os.Tag != asn1.TagOctetString {
-		return "", false
-	}
-	plain, err := crypto.RC4HMACDecrypt(crypto.UsageTGSAuthenticator, sessionKey, os.Content)
-	if err != nil {
-		return "", false
-	}
-	authRoot, _, err := asn1.Parse(plain)
-	if err != nil {
-		return "", false
-	}
-	cnameEl, ok := authRoot.Find(2)
-	if !ok {
-		return "", false
-	}
-	return firstPrincipalPart(cnameEl), true
-}
-
-func (s *Server) krbtgtTicket() []byte {
-	return asn1.Application(1, asn1.Sequence(
-		asn1.CtxInt(0, 5),
-		asn1.CtxString(1, s.realm),
-		asn1.CtxPrincipalName(2, 2, []string{"krbtgt", s.realm}),
-		asn1.CtxSequence(3, asn1.CtxInt(0, 23), asn1.CtxOctet(2, pattern(0x42, 32))),
-	))
-}
-
-func (s *Server) serviceTicket(parts []string) []byte {
-	return asn1.Application(1, asn1.Sequence(
-		asn1.CtxInt(0, 5),
-		asn1.CtxString(1, s.realm),
-		asn1.CtxPrincipalName(2, 2, parts),
-		asn1.CtxSequence(3, asn1.CtxInt(0, 23), asn1.CtxOctet(2, pattern(0x42, 32))),
-	))
-}
-
-func (s *Server) asRepApp(user string, etype int, cipher []byte) []byte {
-	return asn1.Application(parse.MsgASRep, asn1.Sequence(
-		asn1.CtxInt(0, 5),
-		asn1.CtxInt(1, parse.MsgASRep),
-		asn1.CtxString(2, s.realm),
-		asn1.CtxPrincipalName(3, 1, []string{user}),
-		asn1.Context(4, s.krbtgtTicket()),
-		asn1.CtxSequence(5, asn1.CtxInt(0, int64(etype)), asn1.CtxOctet(2, cipher)),
-	))
-}
-
-func (s *Server) asRepTGT(user, password string) []byte {
-	plain := asn1.Sequence(
-		asn1.CtxSequence(0, asn1.CtxInt(0, 23), asn1.CtxOctet(1, sessionKey)),
-		asn1.CtxSequence(1, asn1.CtxSequence(0, asn1.CtxInt(0, 0))),
-		asn1.CtxTime(3, fixedTime),
-	)
-	key := crypto.NTHash(password)
-	token, err := crypto.RC4HMACEncrypt(crypto.UsageASRepClientKey, key, plain, fixedConf)
-	if err != nil {
-		return nil
-	}
-	return s.asRepApp(user, 23, token)
-}
-
-func (s *Server) tgsRep(user string, parts []string) []byte {
-	return asn1.Application(parse.MsgTGSRep, asn1.Sequence(
-		asn1.CtxInt(0, 5),
-		asn1.CtxInt(1, parse.MsgTGSRep),
-		asn1.CtxString(2, s.realm),
-		asn1.CtxPrincipalName(3, 1, []string{user}),
-		asn1.Context(4, s.serviceTicket(parts)),
-		asn1.CtxSequence(5, asn1.CtxInt(0, 23), asn1.CtxOctet(2, tgsCipher)),
-	))
-}
-
-func (s *Server) errorReply(code int) []byte {
-	return asn1.Application(parse.MsgKRBError, asn1.Sequence(
-		asn1.CtxInt(0, 5),
-		asn1.CtxInt(1, parse.MsgKRBError),
-		asn1.CtxTime(4, fixedTime),
-		asn1.CtxInt(5, 0),
-		asn1.CtxInt(6, int64(code)),
-		asn1.CtxString(11, parse.ErrorCodeLabel(code)),
-	))
 }
 
 func fieldsOf(root asn1.Element) ([]asn1.Element, error) {
@@ -437,11 +271,5 @@ func pattern(start byte, n int) []byte {
 	for i := range out {
 		out[i] = start + byte(i)
 	}
-	return out
-}
-
-func copyBytes(b []byte) []byte {
-	out := make([]byte, len(b))
-	copy(out, b)
 	return out
 }
