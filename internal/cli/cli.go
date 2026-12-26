@@ -93,7 +93,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("missing domain controller (--dc)")
 	}
 	switch c.Etype {
-	case "rc4", "aes256":
+	case "rc4":
+	case "aes256":
+		return fmt.Errorf("aes256 key derivation is not implemented in v0.1.0: pre-authentication is rc4-encrypted, so modern domains with rc4 disabled will reject it; use -e rc4")
 	default:
 		return fmt.Errorf("unsupported etype %q, use rc4 or aes256", c.Etype)
 	}

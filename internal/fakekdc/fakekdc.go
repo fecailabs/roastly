@@ -130,7 +130,7 @@ func (s *Server) handle(msg []byte) []byte {
 			continue
 		}
 		switch k.Tag {
-		case 1:
+		case 2:
 			v, err := k.Int()
 			if err != nil {
 				return nil

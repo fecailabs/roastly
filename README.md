@@ -52,7 +52,7 @@ Add `--json` for a single machine-readable document with a `results` array and a
 | `-u user` | Username for `kerberoast`. |
 | `-p pass` | Password for `kerberoast`. |
 | `-S file` | SPN list for `kerberoast`; trailing arguments add more SPNs. |
-| `-e rc4\|aes256` | Requested encryption type. `rc4` asks for etype 23, `aes256` for etype 18. |
+| `-e rc4\|aes256` | Requested encryption type. `rc4` asks for etype 23; `aes256` is rejected in v0.1.0 because key derivation is rc4-only. |
 | `-c n` | Parallel workers, default 8. |
 | `-t ms` | Per-request timeout in milliseconds, default 5000. |
 | `--delay ms` | Sleep between requests per worker in milliseconds, default 0. |

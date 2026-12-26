@@ -74,8 +74,8 @@ func spnName(spn string) []byte {
 
 func buildKDCReq(msgType int, padata []byte, body [][]byte) []byte {
 	children := [][]byte{
-		asn1.CtxInt(0, 5),
-		asn1.CtxInt(1, int64(msgType)),
+		asn1.CtxInt(1, 5),
+		asn1.CtxInt(2, int64(msgType)),
 	}
 	if padata != nil {
 		children = append(children, asn1.CtxSequence(3, padata))
@@ -112,8 +112,8 @@ func encryptedData(etype int, cipher []byte) []byte {
 
 func paData(paType int, value []byte) []byte {
 	return asn1.Sequence(
-		asn1.CtxInt(0, int64(paType)),
-		asn1.CtxOctet(1, value),
+		asn1.CtxInt(1, int64(paType)),
+		asn1.CtxOctet(2, value),
 	)
 }
 
@@ -140,7 +140,7 @@ func Authenticator(realm, user string, now time.Time, sessionKey, confounder []b
 		asn1.CtxInt(0, 5),
 		asn1.CtxString(1, realm),
 		asn1.CtxPrincipalName(2, NameTypePrincipal, []string{user}),
-		asn1.CtxInt(4, int64(now.Nanosecond()/1000)),
+		asn1.CtxInt(3, int64(now.Nanosecond()/1000)),
 		asn1.CtxTime(5, now),
 	)
 	token, err := crypto.RC4HMACEncrypt(crypto.UsageTGSAuthenticator, sessionKey, plain, confounder)
